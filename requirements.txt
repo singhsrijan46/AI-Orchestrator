@@ -1,0 +1,43 @@
+# Distributed AI Orchestrator Dependencies
+# Core
+python-dotenv>=1.0.0
+pydantic>=2.5.0
+pydantic-settings>=2.1.0
+
+# Kafka
+confluent-kafka>=2.3.0
+aiokafka>=0.10.0
+
+# LangChain & LLM
+langchain>=0.1.0
+langchain-community>=0.0.12
+langchain-core>=0.1.10
+ollama>=0.1.6
+
+# Async support
+aiohttp>=3.9.0
+
+# State management
+sqlalchemy>=2.0.0
+aiosqlite>=0.19.0
+
+# Utilities
+structlog>=24.1.0
+rich>=13.7.0
+httpx>=0.25.0
+tenacity>=8.2.0
+
+# Web scraping (for researcher agent)
+beautifulsoup4>=4.12.0
+requests>=2.31.0
+
+# CLI
+typer>=0.9.0
+
+# Web UI
+fastapi>=0.109.0
+uvicorn[standard]>=0.27.0
+websockets>=12.0
+jinja2>=3.1.0
+python-multipart>=0.0.6
+sse-starlette>=2.0.0
