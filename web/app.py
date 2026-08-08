@@ -1,23 +1,24 @@
 """
 FastAPI Web Application for the AI Orchestrator.
 """
+
 import asyncio
 import json
-from typing import Dict, List, Optional, Any, Set
-from datetime import datetime
 import uuid
-import structlog
+from datetime import datetime
 from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, BackgroundTasks
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, JSONResponse
+import structlog
+from fastapi import BackgroundTasks, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from config import get_settings
-from orchestrator import TaskManager, Task, TaskStatus
+from orchestrator import Task, TaskManager, TaskStatus
 from orchestrator.state_store import StateStore
 
 logger = structlog.get_logger(__name__)
@@ -47,12 +48,14 @@ task_updates: Dict[str, List[Dict]] = {}
 # Pydantic models for API
 class TaskRequest(BaseModel):
     """Request to create a new task."""
+
     content: str = Field(..., min_length=1, description="Task description")
     context: Dict[str, Any] = Field(default_factory=dict, description="Additional context")
 
 
 class TaskResponse(BaseModel):
     """Response containing task details."""
+
     id: str
     content: str
     status: str
@@ -66,6 +69,7 @@ class TaskResponse(BaseModel):
 
 class SystemStatus(BaseModel):
     """System status response."""
+
     kafka: Dict[str, Any]
     ollama: Dict[str, Any]
     state_store: Dict[str, Any]
@@ -75,20 +79,20 @@ class SystemStatus(BaseModel):
 # WebSocket connection manager
 class ConnectionManager:
     """Manage WebSocket connections."""
-    
+
     def __init__(self):
         self.active_connections: List[WebSocket] = []
-    
+
     async def connect(self, websocket: WebSocket):
         await websocket.accept()
         self.active_connections.append(websocket)
         logger.info("WebSocket connected", total=len(self.active_connections))
-    
+
     def disconnect(self, websocket: WebSocket):
         if websocket in self.active_connections:
             self.active_connections.remove(websocket)
         logger.info("WebSocket disconnected", total=len(self.active_connections))
-    
+
     async def broadcast(self, message: Dict):
         """Broadcast message to all connected clients."""
         disconnected = []
@@ -97,10 +101,10 @@ class ConnectionManager:
                 await connection.send_json(message)
             except Exception:
                 disconnected.append(connection)
-        
+
         for conn in disconnected:
             self.disconnect(conn)
-    
+
     async def send_to_task(self, task_id: str, message: Dict):
         """Send update for a specific task."""
         message["task_id"] = task_id
@@ -115,26 +119,30 @@ async def startup_event():
     """Initialize on startup."""
     global task_manager
     task_manager = TaskManager()
-    
+
     # Set up callbacks for real-time updates
     async def on_task_complete(task: Task):
-        await manager.broadcast({
-            "type": "task_completed",
-            "task_id": task.id,
-            "status": task.status.value,
-            "final_output": task.final_output,
-        })
-    
+        await manager.broadcast(
+            {
+                "type": "task_completed",
+                "task_id": task.id,
+                "status": task.status.value,
+                "final_output": task.final_output,
+            }
+        )
+
     async def on_task_failed(task: Task, error: str):
-        await manager.broadcast({
-            "type": "task_failed",
-            "task_id": task.id,
-            "error": error,
-        })
-    
+        await manager.broadcast(
+            {
+                "type": "task_failed",
+                "task_id": task.id,
+                "error": error,
+            }
+        )
+
     task_manager.set_completion_callback(on_task_complete)
     task_manager.set_failure_callback(on_task_failed)
-    
+
     logger.info("Web UI started")
 
 
@@ -150,34 +158,36 @@ async def get_status():
     settings = get_settings()
     status = {
         "kafka": {"status": "unknown"},
-        "ollama": {"status": "unknown"},
+        "llm": {"status": "unknown", "provider": settings.llm.default_provider},
         "state_store": {"status": "unknown"},
         "active_tasks": 0,
     }
-    
+
     # Check Kafka
     try:
         from kafka.topics import TopicManager
+
         tm = TopicManager()
         topics = tm.list_topics()
         status["kafka"] = {"status": "connected", "topics": len(topics)}
     except Exception as e:
         status["kafka"] = {"status": "disconnected", "error": str(e)[:100]}
-    
-    # Check Ollama
+
+    # Check LLM Provider
     try:
-        import httpx
-        async with httpx.AsyncClient() as client:
-            response = await client.get(f"{settings.ollama.base_url}/api/tags", timeout=5)
-            if response.status_code == 200:
-                models = response.json().get("models", [])
-                status["ollama"] = {
-                    "status": "running",
-                    "models": [m["name"] for m in models]
-                }
+        provider = settings.llm.default_provider
+        if provider == "ollama":
+            import httpx
+            async with httpx.AsyncClient() as client:
+                response = await client.get(f"{settings.llm.base_url}/api/tags", timeout=5)
+                if response.status_code == 200:
+                    models = response.json().get("models", [])
+                    status["llm"].update({"status": "running", "models": [m["name"] for m in models]})
+        else:
+            status["llm"].update({"status": "running", "models": [f"{provider} api"]})
     except Exception as e:
-        status["ollama"] = {"status": "not_running", "error": str(e)[:100]}
-    
+        status["llm"].update({"status": "not_running", "error": str(e)[:100]})
+
     # Check State Store
     try:
         db_path = Path(settings.state_store_path)
@@ -187,14 +197,17 @@ async def get_status():
             status["state_store"] = {"status": "not_created"}
     except Exception as e:
         status["state_store"] = {"status": "error", "error": str(e)[:100]}
-    
+
     # Active tasks
     if task_manager:
-        status["active_tasks"] = len([
-            t for t in task_manager.get_all_tasks()
-            if t.status not in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED)
-        ])
-    
+        status["active_tasks"] = len(
+            [
+                t
+                for t in task_manager.get_all_tasks()
+                if t.status not in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED)
+            ]
+        )
+
     return status
 
 
@@ -203,7 +216,7 @@ async def list_tasks():
     """List all tasks."""
     if not task_manager:
         return []
-    
+
     tasks = task_manager.get_all_tasks()
     return [
         {
@@ -222,11 +235,11 @@ async def get_task(task_id: str):
     """Get task details."""
     if not task_manager:
         raise HTTPException(status_code=503, detail="Service not ready")
-    
+
     task = task_manager.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    
+
     return {
         "id": task.id,
         "content": task.content,
@@ -247,40 +260,46 @@ async def create_task(request: TaskRequest, background_tasks: BackgroundTasks):
     """Create and execute a new task."""
     if not task_manager:
         raise HTTPException(status_code=503, detail="Service not ready")
-    
+
     # Create task
     task = await task_manager.create_task(request.content, request.context)
-    
+
     # Notify clients
-    await manager.broadcast({
-        "type": "task_created",
-        "task_id": task.id,
-        "content": task.content,
-        "status": task.status.value,
-    })
-    
+    await manager.broadcast(
+        {
+            "type": "task_created",
+            "task_id": task.id,
+            "content": task.content,
+            "status": task.status.value,
+        }
+    )
+
     # Execute in background
     async def execute_with_updates():
         try:
             # Send planning update
-            await manager.broadcast({
-                "type": "task_update",
-                "task_id": task.id,
-                "phase": "planning",
-                "message": "Breaking down task into subtasks...",
-            })
-            
-            result = await task_manager.execute_task(task)
-            
+            await manager.broadcast(
+                {
+                    "type": "task_update",
+                    "task_id": task.id,
+                    "phase": "planning",
+                    "message": "Breaking down task into subtasks...",
+                }
+            )
+
+            await task_manager.execute_task(task)
+
         except Exception as e:
-            await manager.broadcast({
-                "type": "task_failed",
-                "task_id": task.id,
-                "error": str(e),
-            })
-    
+            await manager.broadcast(
+                {
+                    "type": "task_failed",
+                    "task_id": task.id,
+                    "error": str(e),
+                }
+            )
+
     background_tasks.add_task(execute_with_updates)
-    
+
     return {
         "id": task.id,
         "status": task.status.value,
@@ -293,16 +312,18 @@ async def cancel_task(task_id: str):
     """Cancel a task."""
     if not task_manager:
         raise HTTPException(status_code=503, detail="Service not ready")
-    
+
     success = await task_manager.cancel_task(task_id)
     if not success:
         raise HTTPException(status_code=400, detail="Cannot cancel task")
-    
-    await manager.broadcast({
-        "type": "task_cancelled",
-        "task_id": task_id,
-    })
-    
+
+    await manager.broadcast(
+        {
+            "type": "task_cancelled",
+            "task_id": task_id,
+        }
+    )
+
     return {"status": "cancelled"}
 
 
@@ -311,7 +332,7 @@ async def get_task_timeline(task_id: str):
     """Get task event timeline."""
     if not task_manager:
         raise HTTPException(status_code=503, detail="Service not ready")
-    
+
     timeline = await task_manager.state_store.get_task_timeline(task_id)
     return timeline
 
@@ -320,35 +341,37 @@ async def get_task_timeline(task_id: str):
 async def websocket_endpoint(websocket: WebSocket):
     """WebSocket endpoint for real-time updates."""
     await manager.connect(websocket)
-    
+
     try:
         while True:
             # Keep connection alive and handle incoming messages
             data = await websocket.receive_text()
-            
+
             try:
                 message = json.loads(data)
-                
+
                 # Handle ping
                 if message.get("type") == "ping":
                     await websocket.send_json({"type": "pong"})
-                
+
                 # Handle task subscription
                 elif message.get("type") == "subscribe":
                     task_id = message.get("task_id")
                     if task_id and task_manager:
                         task = task_manager.get_task(task_id)
                         if task:
-                            await websocket.send_json({
-                                "type": "task_state",
-                                "task_id": task_id,
-                                "status": task.status.value,
-                                "subtasks": [st.model_dump() for st in task.subtasks],
-                            })
-                            
+                            await websocket.send_json(
+                                {
+                                    "type": "task_state",
+                                    "task_id": task_id,
+                                    "status": task.status.value,
+                                    "subtasks": [st.model_dump() for st in task.subtasks],
+                                }
+                            )
+
             except json.JSONDecodeError:
                 pass
-                
+
     except WebSocketDisconnect:
         manager.disconnect(websocket)
 
@@ -361,28 +384,28 @@ async def list_agents():
         {
             "name": "Planner",
             "type": "planner",
-            "model": settings.ollama.planner_model,
+            "model": settings.llm.planner_model,
             "description": "Breaks complex tasks into manageable subtasks",
             "icon": "🎯",
         },
         {
             "name": "Researcher",
-            "type": "researcher", 
-            "model": settings.ollama.researcher_model,
+            "type": "researcher",
+            "model": settings.llm.researcher_model,
             "description": "Gathers and analyzes information",
             "icon": "🔍",
         },
         {
             "name": "Coder",
             "type": "coder",
-            "model": settings.ollama.coder_model,
+            "model": settings.llm.coder_model,
             "description": "Writes and refactors production-quality code",
             "icon": "💻",
         },
         {
             "name": "Summarizer",
             "type": "summarizer",
-            "model": settings.ollama.summarizer_model,
+            "model": settings.llm.summarizer_model,
             "description": "Synthesizes results into polished outputs",
             "icon": "📝",
         },
@@ -391,7 +414,7 @@ async def list_agents():
 
 def get_html_template() -> str:
     """Return the main HTML template."""
-    return '''<!DOCTYPE html>
+    return """<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -913,7 +936,7 @@ def get_html_template() -> str:
             </div>
             <div class="status-indicators">
                 <div class="status-dot" id="kafka-status">Kafka</div>
-                <div class="status-dot" id="ollama-status">Ollama</div>
+                <div class="status-dot" id="llm-status">LLM Provider</div>
                 <div class="status-dot" id="ws-status">Live</div>
             </div>
         </header>
@@ -1112,12 +1135,17 @@ def get_html_template() -> str:
                 document.getElementById('kafka-status').classList.toggle(
                     'offline', status.kafka.status !== 'connected'
                 );
-                document.getElementById('ollama-status').classList.toggle(
-                    'offline', status.ollama.status !== 'running'
+                // Update LLM status
+                document.getElementById('llm-status').classList.toggle(
+                    'offline', status.llm.status !== 'running'
                 );
+                document.getElementById('llm-status').innerText = 'LLM: ' + (status.llm.provider || 'unknown');
+                if (status.llm.status !== 'running') {
+                    document.getElementById('llm-status').classList.add('offline');
+                }
             } catch (error) {
                 document.getElementById('kafka-status').classList.add('offline');
-                document.getElementById('ollama-status').classList.add('offline');
+                document.getElementById('llm-status').classList.add('offline');
             }
         }
         
@@ -1292,15 +1320,15 @@ def get_html_template() -> str:
         setInterval(checkStatus, 30000);
     </script>
 </body>
-</html>'''
+</html>"""
 
 
 def run_server(host: str = "0.0.0.0", port: int = 8000):
     """Run the web server."""
     import uvicorn
+
     uvicorn.run(app, host=host, port=port)
 
 
 if __name__ == "__main__":
     run_server()
-
