@@ -1,10 +1,11 @@
 """
 AI Agents for the Distributed Orchestrator.
 """
-from .base_agent import BaseAgent, AgentMessage, AgentResult
+
+from .base_agent import AgentMessage, AgentResult, BaseAgent
+from .coder_agent import CoderAgent
 from .planner_agent import PlannerAgent
 from .researcher_agent import ResearcherAgent
-from .coder_agent import CoderAgent
 from .summarizer_agent import SummarizerAgent
 
 __all__ = [
@@ -12,8 +13,7 @@ __all__ = [
     "AgentMessage",
     "AgentResult",
     "PlannerAgent",
-    "ResearcherAgent", 
+    "ResearcherAgent",
     "CoderAgent",
     "SummarizerAgent",
 ]
-
